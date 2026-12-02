@@ -38,7 +38,7 @@ from .service import (
 
 SCHEMA_VERSION = 1
 # この時間内にセッションの記録が更新されていれば、AI が動作中の可能性があるとみなす
-ACTIVE_SESSION_SECONDS = 300
+ACTIVE_SESSION_SECONDS = 60
 MAX_ARCHIVED_COMMITS = 200
 MAX_SHOWN_FILES = 10
 

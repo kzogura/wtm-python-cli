@@ -185,7 +185,7 @@ git -c merge.directoryRenames=true merge origin/main
 
 | 症状 | 対応 |
 | --- | --- |
-| `wtm cleanup` が「AI が動作中の可能性」で止まる | AI を終了しているなら 5 分待って再実行する。表示された PID のプロセスも確かめる |
+| `wtm cleanup` が「AI が動作中の可能性」で止まる | AI を終了しているなら 1 分待って再実行する。表示された PID のプロセスも確かめる |
 | `wtm cleanup` が Gitea の接続失敗で止まる | 接続を直して再実行する。`wtm doctor` で接続を確認できる |
 | `wtm cleanup` が「マージも push もされていないコミット」で止まる | 必要なコミットなら push して PR を作る。`git log` で内容を確かめて判断する |
 | worktree を手で消してしまった | 戻すなら `wtm status` が示すコマンドを実行する。不要なら `wtm cleanup` で記録だけを更新する |
