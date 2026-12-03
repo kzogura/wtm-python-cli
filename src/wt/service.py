@@ -759,6 +759,17 @@ def get_managed(app: App, issue_number: int) -> sqlite3.Row:
                           hint="wtm start --issue または wtm adopt で登録してください。")
 
 
+def issue_from_cwd(app: App, cwd: Path) -> int:
+    """カレントディレクトリ（サブディレクトリも可）を含む管理対象 worktree の Issue 番号。"""
+    with app.db.read() as c:
+        rows = [r for r in app.db.list_worktrees(c) if is_within(cwd, r["path"])]
+    if not rows:
+        raise NotManagedError(f"カレントディレクトリは管理対象の worktree ではありません: {cwd}",
+                              hint="Issue 番号を指定するか、対象の worktree に移動してから実行してください。")
+    # worktree が入れ子になっている場合は最も深いものを選ぶ
+    return max(rows, key=lambda r: len(path_key(r["path"])))["issue_number"]
+
+
 def collect_status(app: App, issue_number: int, *, refresh_issue: bool = True, touch: bool = True) -> dict[str, Any]:
     row = get_managed(app, issue_number)
     warnings: list[str] = []

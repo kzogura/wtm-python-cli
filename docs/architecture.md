@@ -119,7 +119,7 @@ meta(key PK, value)   -- schema_version
 | `wtm checkpoint N --from-file F` | 3 | AI が生成した Checkpoint ファイル（Markdown / JSON） | 取り込み（元ファイルは変更しない） |
 | `wtm checkpoints N` | 3 | `[--show ID] [--limit N] [--json]` | Checkpoint 履歴の一覧（新しい順）・詳細表示。整理済みの作業も参照可 |
 | `wtm review N` | 3 | `[--format text\|md\|json] [--output F] [--offline]` | ルールベースレポート（`schema_version: 1`） |
-| `wtm resume N` | 3 | `[--agent A] [--session ID] [--new-session] [--offline] [--yes] [--dry-run]` | エージェント起動。再開に失敗したら確認のうえ新規セッション |
+| `wtm resume [N]` | 3 | N 省略時はカレントディレクトリの worktree。`[--agent A] [--session ID] [--new-session] [--offline] [--yes] [--dry-run]` | エージェント起動。再開に失敗したら確認のうえ新規セッション |
 | `wtm handoff N` | 3 | `[--offline] [--stdout]` | `.wtm/handoff.md` の生成 |
 | `wtm state N [STATE]` | 3 | `[--reason R] [--yes] [--dry-run] [--allow-dirty] [--skip-checkpoint] [--offline] [--json]` | 状態と履歴の表示、または WORKING / BLOCKED / DONE への変更 |
 | `wtm history N` | 4 | `[--agent A] [--json] [--backup]`、`--session ID [--format md\|json] [--tools] [--export F] [--from-backup]` | セッション一覧・閲覧・出力・バックアップ（`schema_version: 1`） |
