@@ -118,3 +118,28 @@ def test_cli_checkpoints_history(repo, workspace, monkeypatch):
 
     r = runner.invoke(app, ["checkpoints", "999"])
     assert r.exit_code == 1 and "管理対象" in r.output
+
+
+def test_cli_resume_infers_issue_from_cwd(repo, workspace, monkeypatch):
+    monkeypatch.chdir(repo)
+    assert runner.invoke(app, ["init", "--yes", "--no-gitea"]).exit_code == 0
+    for n, title in ((301, "Resume me"), (302, "Other")):
+        r = runner.invoke(app, ["start", "--issue", str(n), "--offline", "--title", title, "--no-launch"])
+        assert r.exit_code == 0, r.output
+
+    # main worktree では Issue 番号を推定できない
+    r = runner.invoke(app, ["resume", "--offline", "--dry-run"])
+    assert r.exit_code == 1 and "管理対象の worktree ではありません" in r.output
+
+    path = workspace / "worktrees" / "wt-301-resume-me"
+    sub = path / "src" / "pkg"
+    sub.mkdir(parents=True)
+    for cwd in (path, sub):
+        monkeypatch.chdir(cwd)
+        r = runner.invoke(app, ["resume", "--offline", "--dry-run"])
+        assert r.exit_code == 0, r.output
+        assert "#301" in r.output and "#302" not in r.output
+
+    # 明示した Issue 番号が優先される
+    r = runner.invoke(app, ["resume", "302", "--offline", "--dry-run"])
+    assert r.exit_code == 0 and "#302" in r.output
