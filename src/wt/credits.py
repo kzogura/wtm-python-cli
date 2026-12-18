@@ -15,12 +15,14 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .claude_store import _iter_lines
-from .db import now_iso
+from .db import now_iso, parse_iso
 from .errors import NotManagedError, WtError
 
 if TYPE_CHECKING:
@@ -171,35 +173,48 @@ class SessionUsage:
         return sum(u.cost(p) for m, u in self.by_model.items() if (p := price_for(m)) is not None)
 
 
+def _assistant_usage(record: dict[str, Any] | None) -> tuple[str | None, str, str | None, Usage] | None:
+    """API の応答レコードなら (message.id, モデル, 時刻, 消費量) を返す。それ以外は None。"""
+    if record is None or record.get("type") != "assistant":
+        return None
+    message = record.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
+        return None
+    model = message.get("model")
+    if not isinstance(model, str) or not model or model == SYNTHETIC_MODEL:
+        return None
+    ts = record.get("timestamp")
+    mid = message.get("id")
+    return (mid if isinstance(mid, str) and mid else None, model, ts if isinstance(ts, str) else None,
+            _usage_of(message["usage"]))
+
+
+def _subagent_files(path: Path) -> list[Path]:
+    subagents = path.with_suffix("") / "subagents"
+    if not subagents.is_dir():
+        return []
+    return sorted(p for p in subagents.glob("*.jsonl") if p.is_file() and not p.is_symlink())
+
+
 def read_usage(path: Path) -> SessionUsage:
     """セッションファイル（とサブエージェントの記録）の消費量を集計する。元のファイルは読むだけ。"""
-    files = [path]
-    subagents = path.with_suffix("") / "subagents"
-    if subagents.is_dir():
-        files += sorted(p for p in subagents.glob("*.jsonl") if p.is_file() and not p.is_symlink())
+    files = [path, *_subagent_files(path)]
     latest: dict[str, tuple[str, Usage]] = {}  # message.id → (model, usage)。ストリーミングの途中経過は上書きする
     anonymous: list[tuple[str, Usage]] = []
     result = SessionUsage(subagent_files=len(files) - 1)
     for file in files:
         for record in _iter_lines(file):
-            if record is None or record.get("type") != "assistant":
+            found = _assistant_usage(record)
+            if found is None:
                 continue
-            message = record.get("message")
-            if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
-                continue
-            model = message.get("model")
-            if not isinstance(model, str) or not model or model == SYNTHETIC_MODEL:
-                continue
-            ts = record.get("timestamp")
-            if isinstance(ts, str):
+            mid, model, ts, usage = found
+            if ts is not None:
                 result.first_at = ts if result.first_at is None or ts < result.first_at else result.first_at
                 result.last_at = ts if result.last_at is None or ts > result.last_at else result.last_at
-            entry = (model, _usage_of(message["usage"]))
-            mid = message.get("id")
-            if isinstance(mid, str) and mid:
-                latest[mid] = entry
+            if mid is not None:
+                latest[mid] = (model, usage)
             else:
-                anonymous.append(entry)
+                anonymous.append((model, usage))
     for model, usage in [*latest.values(), *anonymous]:
         result.by_model.setdefault(model, Usage()).add(usage)
     return result
@@ -255,9 +270,9 @@ def session_entry(session_id: str, path: Path | None, origin: str, *, title: str
     return entry
 
 
-def collect_report(app: App, issue_number: int, *, session_ref: str | None = None,
-                   include_external: bool = False) -> dict[str, Any]:
-    """Issue のセッションごとの消費量と合計を返す（JSON 出力にもそのまま使う）。"""
+def _select_sessions(app: App, issue_number: int, session_ref: str | None,
+                     include_external: bool) -> tuple[list[str], list[sqlite3.Row], set[str], int]:
+    """集計対象のセッションを選ぶ。(警告, 対象, wtm が起動したセッション ID, 除外した wtm 外の件数)"""
     from . import sessions as sessions_mod
 
     warnings = sessions_mod.sync_sessions(app, issue_number)
@@ -277,6 +292,13 @@ def collect_report(app: App, issue_number: int, *, session_ref: str | None = Non
     else:
         selected = [s for s in candidates if include_external or s["session_id"] in launched]
     excluded = 0 if session_ref is not None or include_external else len(candidates) - len(selected)
+    return warnings, selected, launched, excluded
+
+
+def collect_report(app: App, issue_number: int, *, session_ref: str | None = None,
+                   include_external: bool = False) -> dict[str, Any]:
+    """Issue のセッションごとの消費量と合計を返す（JSON 出力にもそのまま使う）。"""
+    warnings, selected, launched, excluded = _select_sessions(app, issue_number, session_ref, include_external)
 
     entries = []
     for s in selected:
@@ -323,3 +345,231 @@ def session_report(app: App, issue_number: int, session_id: str) -> dict[str, An
         return None
     entry = data["sessions"][0]
     return None if entry["error"] else entry
+
+
+# ---------------------------------------------------------------------------
+# スキル単位のレポート（Issue #13）
+# ---------------------------------------------------------------------------
+NO_SKILL = "(スキルなし)"
+FAMILIES = ("opus", "sonnet", "haiku")
+SKILL_TOOLS = ("Skill", "SlashCommand")  # モデルがスキルを起動するツール（SlashCommand は旧名）
+_COMMAND_NAME = re.compile(r"<command-name>\s*(.*?)\s*</command-name>", re.S)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# ユーザーの指示ではないテキスト（ローカルコマンドの出力や中断の通知）
+_NOT_PROMPT = ("<local-command-", "[Request interrupted", "Caveat:")
+
+
+def model_family(model: str) -> str:
+    """モデル ID を opus / sonnet / haiku / other に分類する。"""
+    lowered = model.lower()
+    return next((f for f in FAMILIES if f in lowered), "other")
+
+
+@dataclass
+class SkillSegment:
+    """1 回のスキル起動（またはスキルを使わない指示）から、次の起動・指示までの消費量。"""
+
+    session_id: str
+    skill: str | None  # None: スキルなし
+    args: str = ""
+    invoked_by: str | None = None  # user（スラッシュコマンド） | model（Skill ツール） | None
+    started_at: str | None = None
+    main: dict[str, Usage] = field(default_factory=dict)
+    sub: dict[str, Usage] = field(default_factory=dict)
+    subagents: int = 0
+
+    def add(self, model: str, usage: Usage, *, subagent: bool) -> None:
+        (self.sub if subagent else self.main).setdefault(model, Usage()).add(usage)
+
+    @property
+    def requests(self) -> int:
+        return sum(u.requests for u in [*self.main.values(), *self.sub.values()])
+
+    @property
+    def models(self) -> set[str]:
+        return set(self.main) | set(self.sub)
+
+
+def _user_text(record: dict[str, Any]) -> str | None:
+    """ユーザーが入力した指示のテキスト。ツールの結果やメタ情報なら None。"""
+    if record.get("isSidechain") or record.get("isMeta") or record.get("isCompactSummary"):
+        return None
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    blocks = [b for b in content if isinstance(b, dict)]
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    return "\n".join(b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str))
+
+
+def _skill_tool_uses(record: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """応答に含まれるスキル起動の (tool_use の id, スキル名, 引数)。"""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    found = []
+    for b in content if isinstance(content, list) else []:
+        if not isinstance(b, dict) or b.get("type") != "tool_use" or b.get("name") not in SKILL_TOOLS:
+            continue
+        data = b.get("input") if isinstance(b.get("input"), dict) else {}
+        if b.get("name") == "Skill":
+            name, args = str(data.get("skill") or "").strip(), str(data.get("args") or "")
+        else:  # SlashCommand: {"command": "/name args"}
+            name, _, args = str(data.get("command") or "").strip().partition(" ")
+        if name:
+            found.append((str(b.get("id") or ""), name if name.startswith("/") else "/" + name, args.strip()))
+    return found
+
+
+def read_skill_segments(path: Path, session_id: str) -> list[SkillSegment]:
+    """セッションをスキルの起動ごとに区切って消費量を集計する。元のファイルは読むだけ。
+
+    区切りは、スラッシュコマンドの入力、モデルによる Skill ツールの呼び出し、スキルを使わない指示の入力。
+    Skill ツールを呼んだ応答そのものは、呼ぶ前の区間に数える。サブエージェントは開始時刻の区間に数える。
+    """
+    segments: list[SkillSegment] = []
+    current: SkillSegment | None = None
+
+    def begin(skill: str | None, args: str, by: str | None, ts: str | None) -> SkillSegment:
+        nonlocal current
+        if skill is None and current is not None and current.skill is None:
+            return current  # スキルなしの指示が続く間は 1 つにまとめる
+        current = SkillSegment(session_id, skill, args, by, ts)
+        segments.append(current)
+        return current
+
+    latest: dict[str, tuple[SkillSegment, str, Usage]] = {}
+    seen_tools: set[str] = set()
+    for record in _iter_lines(path):
+        if record is None:
+            continue
+        ts = record.get("timestamp") if isinstance(record.get("timestamp"), str) else None
+        if record.get("type") == "user":
+            text = _user_text(record)
+            if text is None or not text.strip():
+                continue
+            name = _COMMAND_NAME.search(text)
+            if name and name.group(1):
+                args = _COMMAND_ARGS.search(text)
+                skill = name.group(1) if name.group(1).startswith("/") else "/" + name.group(1)
+                begin(skill, args.group(1).strip() if args else "", "user", ts)
+            elif not text.lstrip().startswith(_NOT_PROMPT):
+                begin(None, "", None, ts)
+            continue
+        found = _assistant_usage(record)
+        if found is not None:
+            mid, model, _, usage = found
+            segment = current or begin(None, "", None, ts)
+            if mid is None:
+                segment.add(model, usage, subagent=False)
+            else:  # ストリーミングの途中経過は上書きし、区間は最初の行で決める
+                latest[mid] = (latest[mid][0] if mid in latest else segment, model, usage)
+        if record.get("type") == "assistant" and not record.get("isSidechain"):
+            for tool_id, skill, args in _skill_tool_uses(record):
+                if tool_id and tool_id in seen_tools:
+                    continue
+                seen_tools.add(tool_id)
+                begin(skill, args, "model", ts)
+    for segment, model, usage in latest.values():
+        segment.add(model, usage, subagent=False)
+
+    for file in _subagent_files(path):
+        sub_latest: dict[str, tuple[str, Usage]] = {}
+        anonymous: list[tuple[str, Usage]] = []
+        first: datetime | None = None
+        for record in _iter_lines(file):
+            found = _assistant_usage(record)
+            if found is None:
+                continue
+            mid, model, ts, usage = found
+            at = parse_iso(ts) if ts else None
+            if at is not None and (first is None or at < first):
+                first = at
+            if mid is None:
+                anonymous.append((model, usage))
+            else:
+                sub_latest[mid] = (model, usage)
+        if not sub_latest and not anonymous:
+            continue
+        segment = _segment_at(segments, first) or begin(None, "", None, None)
+        segment.subagents += 1
+        for model, usage in [*sub_latest.values(), *anonymous]:
+            segment.add(model, usage, subagent=True)
+    return [s for s in segments if s.requests]
+
+
+def _segment_at(segments: list[SkillSegment], at: datetime | None) -> SkillSegment | None:
+    """時刻 at に実行中だった区間（at 以前に始まった最後の区間）。"""
+    if not segments:
+        return None
+    chosen = segments[0]
+    if at is None:
+        return segments[-1]
+    for s in segments:
+        started = parse_iso(s.started_at) if s.started_at else None
+        if started is not None and started <= at:
+            chosen = s
+    return chosen
+
+
+def _cost_of(by_model: dict[str, Usage]) -> float:
+    return sum(u.cost(p) for m, u in by_model.items() if (p := price_for(m)) is not None)
+
+
+def _skill_row(segment: SkillSegment) -> dict[str, Any]:
+    by_family = dict.fromkeys((*FAMILIES, "other"), 0.0)
+    for m, u in [*segment.main.items(), *segment.sub.items()]:
+        if (p := price_for(m)) is not None:
+            by_family[model_family(m)] += u.cost(p)
+    main, sub = _cost_of(segment.main), _cost_of(segment.sub)
+    tokens = Usage()
+    for u in [*segment.main.values(), *segment.sub.values()]:
+        tokens.add(u)
+    return {"session_id": segment.session_id, "started_at": segment.started_at, "skill": segment.skill,
+            "args": segment.args, "invoked_by": segment.invoked_by, "requests": segment.requests,
+            "subagents": segment.subagents, "total_tokens": tokens.total_tokens,
+            "cost_usd": {**{k: round(v, 6) for k, v in by_family.items()}, "main": round(main, 6),
+                         "sub": round(sub, 6), "total": round(main + sub, 6)},
+            "ratio": 0.0, "unknown_models": sorted(m for m in segment.models if price_for(m) is None)}
+
+
+def collect_skill_report(app: App, issue_number: int, *, session_ref: str | None = None,
+                         include_external: bool = False) -> dict[str, Any]:
+    """Issue のセッションをスキルの起動ごとに集計する（wtm credits --by-skill）。"""
+    warnings, selected, _, excluded = _select_sessions(app, issue_number, session_ref, include_external)
+    rows: list[dict[str, Any]] = []
+    for s in selected:
+        path, _ = _source_of(s)
+        if path is None:
+            warnings.append(f"{s['session_id']}: セッションの内容が元の保存先にもバックアップにもありません。")
+            continue
+        try:
+            rows += [_skill_row(seg) for seg in read_skill_segments(path, s["session_id"])]
+        except WtError as e:
+            warnings.append(f"{s['session_id']}: {e.message}")
+    rows.sort(key=lambda r: (parse_iso(r["started_at"]) or _EPOCH, r["session_id"]))
+    keys = (*FAMILIES, "other", "main", "sub", "total")
+    total = {k: round(sum(r["cost_usd"][k] for r in rows), 6) for k in keys}
+    for i, r in enumerate(rows, 1):
+        r["index"] = i
+        r["ratio"] = round(r["cost_usd"]["total"] / total["total"], 6) if total["total"] else 0.0
+    unknown = sorted({m for r in rows for m in r["unknown_models"]})
+    if unknown:
+        warnings.append("単価が不明なモデルは金額に含めていません: " + ", ".join(unknown))
+    return {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "kind": "skills",
+        "generated_at": now_iso(),
+        "issue": issue_number,
+        "price_source": PRICE_SOURCE,
+        "currency": "USD",
+        "skills": rows,
+        "total": {"requests": sum(r["requests"] for r in rows), "subagents": sum(r["subagents"] for r in rows),
+                  "cost_usd": total},
+        "excluded_external_sessions": excluded,
+        "warnings": warnings,
+    }

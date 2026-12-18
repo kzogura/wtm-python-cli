@@ -256,6 +256,7 @@ wtm history 101 --backup            # バックアップを作成・更新
 wtm credits 101                     # wtm start / resume で起動した Claude セッションの消費量と推定金額
 wtm credits 101 --session <ID>      # 1 セッションのモデル別内訳（ID は先頭一致可）
 wtm credits 101 --all               # wtm を通さず起動したセッションも含める
+wtm credits 101 --by-skill          # 起動したスキルごとに集計（開始時刻 JST・モデル系統別・メイン/サブエージェント別の金額と割合）
 wtm credits 101 --json              # 正確なトークン数を JSON で出力（schema_version: 1）
 wtm credits                         # worktree の中で実行すると Issue 番号を省略できる
 ```

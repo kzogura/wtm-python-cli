@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -756,11 +757,16 @@ def credits_cmd(
     session: Annotated[str | None, typer.Option("--session", "-s", help="1 セッションのモデル別内訳を表示（ID は先頭一致可）")] = None,
     include_all: Annotated[bool, typer.Option("--all", help="wtm を通さず起動したセッションも含める")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="JSON で出力（schema_version: 1）")] = False,
+    by_skill: Annotated[bool, typer.Option("--by-skill", help="起動したスキルごとに集計する")] = False,
 ) -> None:
     """wtm start / resume で起動した Claude セッションのクレジット（トークン）消費レポート。"""
     a = _app()
     if issue is None:
         issue = service.issue_from_cwd(a, Path.cwd())
+    if by_skill:
+        _credits_by_skill(credits_mod.collect_skill_report(a, issue, session_ref=session, include_external=include_all),
+                          issue, as_json)
+        return
     data = credits_mod.collect_report(a, issue, session_ref=session, include_external=include_all)
     if as_json:
         _print_json(data)
@@ -804,6 +810,65 @@ def credits_cmd(
                           _usd(m["cost_usd"]) if m["cost_usd"] is not None else "[yellow]単価不明[/]")
         console.print(table)
     notes = [f"金額は{data['price_source']}です（サブスクリプションの利用枠や実際の請求額とは異なります）。"]
+    if data["excluded_external_sessions"]:
+        notes.append(f"wtm を通さず起動したセッション {data['excluded_external_sessions']} 件は含めていません（--all で含めます）。")
+    for n in notes:
+        console.print(f"[dim]{escape(n)}[/]")
+
+
+JST = timezone(timedelta(hours=9), "JST")
+
+
+def _jst(iso: str | None) -> str:
+    dt = parse_iso(iso)
+    return dt.astimezone(JST).strftime("%Y-%m-%d %H:%M") if dt else "-"
+
+
+def _credits_by_skill(data: dict, issue: int, as_json: bool) -> None:
+    """wtm credits --by-skill: スキルの起動ごとの推定金額の表。"""
+    if as_json:
+        _print_json(data)
+        return
+    _warn(data["warnings"])
+    rows = data["skills"]
+    if not rows:
+        console.print(f"Issue #{issue} に集計対象のセッションはありません。")
+        if data["excluded_external_sessions"]:
+            console.print(f"[dim]wtm を通さず起動したセッションが {data['excluded_external_sessions']} 件あります"
+                          f"（--all で含めます）。[/]")
+        return
+    t = data["total"]
+    other = bool(t["cost_usd"]["other"])
+    families = [("Opus", "opus"), ("Sonnet", "sonnet"), ("Haiku", "haiku")] + ([("その他", "other")] if other else [])
+    table = Table(title=f"Issue #{issue} のスキル別クレジット消費（推定 USD）", box=box.SIMPLE, pad_edge=False)
+    table.add_column("#", justify="right", no_wrap=True)
+    table.add_column("開始(JST)", no_wrap=True)
+    table.add_column("スキル", no_wrap=True)
+    table.add_column("引数", max_width=24, no_wrap=True, overflow="ellipsis")
+    for col in ("呼び出し", "サブエージェント", *(label for label, _ in families), "メイン", "サブ", "合計", "割合"):
+        table.add_column(col, justify="right", no_wrap=True)
+
+    def money(cost: dict, key: str, bold: bool = False) -> str:
+        text = _usd(cost[key]) if cost[key] else "[dim]-[/]"
+        return f"[bold]{text}[/]" if bold else text
+
+    for r in rows:
+        c = r["cost_usd"]
+        skill = escape(r["skill"]) if r["skill"] else f"[dim]{escape(credits_mod.NO_SKILL)}[/]"
+        if r["invoked_by"] == "model":
+            skill += " [dim](AI)[/]"
+        table.add_row(str(r["index"]), _jst(r["started_at"]), skill, escape(r["args"]), str(r["requests"]),
+                      str(r["subagents"]) if r["subagents"] else "[dim]-[/]",
+                      *(money(c, key) for _, key in families), money(c, "main"), money(c, "sub"),
+                      _usd(c["total"], bool(r["unknown_models"])), f"{r['ratio'] * 100:.1f}%")
+    c = t["cost_usd"]
+    table.add_section()
+    table.add_row("", "", "[bold]合計[/]", "", str(t["requests"]), str(t["subagents"]),
+                  *(money(c, key) for _, key in families), money(c, "main"), money(c, "sub"),
+                  money(c, "total", True), "100.0%" if c["total"] else "-")
+    console.print(table)
+    notes = ["呼び出しは API の応答数、メイン・サブはメインの会話とサブエージェントの金額です。(AI) は AI が Skill ツールで起動したスキルです。",
+             f"金額は{data['price_source']}です（サブスクリプションの利用枠や実際の請求額とは異なります）。"]
     if data["excluded_external_sessions"]:
         notes.append(f"wtm を通さず起動したセッション {data['excluded_external_sessions']} 件は含めていません（--all で含めます）。")
     for n in notes:
