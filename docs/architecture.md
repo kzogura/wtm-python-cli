@@ -57,8 +57,10 @@ cleanup.py  (wtm cleanup の検査・実行・アーカイブ。service と sess
   ├─ paths.py     パス正規化・比較
   └─ proc.py      subprocess 実行（shell=False）・PID 生存確認
 
-_version.py  バージョン定義（MAJOR / MINOR を指定、PATCH は 0 固定）
+_version.py  バージョン定義（MAJOR / MINOR を指定、PATCH は CI がビルドごとに設定）
 wtm.spec + packaging/pyinstaller_entry.py  PyInstaller による単一実行ファイルのビルド設定
+packaging/next_version.py  既存タグから次のパッチバージョンを決める（CI 用）
+.github/workflows/release.yml  テスト → Windows exe ビルド → タグ vX.Y.Z と Release 作成
 ```
 
 - 外部依存（Git 以外）は `App` に注入する。テストは `IssueProvider` を Fake に差し替え、エージェントは設定の `[agents.commands]` で `python -c ...` に差し替える。
