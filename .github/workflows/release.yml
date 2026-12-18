@@ -1,0 +1,71 @@
+# main へのマージ（push）ごとに:
+#   1. テストを実行
+#   2. パッチバージョンを自動インクリメント（既存タグ vX.Y.* の最大値 + 1）
+#   3. Windows 用 exe を PyInstaller でビルド
+#   4. タグ vX.Y.Z を付けて GitHub Release を作成し、exe を登録
+# PR ではテストだけを実行する。
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同時に 2 つのリリースが走ってパッチ番号が重複しないようにする
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: テスト
+        run: uv run --group dev pytest
+
+  release:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    permissions:
+      contents: write # タグと Release の作成に必要
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # 既存タグを取得してパッチ番号を決めるため
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: バージョン決定（パッチを自動インクリメント）
+        id: version
+        run: |
+          VERSION=$(uv run --no-project python packaging/next_version.py --write)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ビルドするバージョン: v$VERSION"
+
+      - name: Windows exe をビルド
+        run: |
+          uv run --group build pyinstaller wtm.spec
+          ./dist/wtm.exe --version
+
+      - name: タグを付けて Release を作成（exe を登録）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$TAG" dist/wtm.exe \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes

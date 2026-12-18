@@ -381,10 +381,23 @@ Windows 用は Windows 上でビルドしてください。Windows 版は exe �
 
 ## バージョン
 
-バージョンは `src/wt/_version.py` の `MAJOR` / `MINOR` で指定します。パッチバージョンは `0` 固定です
-（例: `MAJOR = 1`, `MINOR = 2` → `1.2.0`）。
+バージョンは `src/wt/_version.py` の `MAJOR` / `MINOR` で指定します。パッチバージョンはビルドごとに自動で増えます
+（リポジトリ上の `PATCH` は `0` のままにしておきます）。
 `wtm --version`・パッケージのメタデータ（`pyproject.toml`）・PyInstaller の exe はすべてこのファイルを参照するため、
-リリース時はここだけを書き換えてください。
+メジャー / マイナーを上げるときはここだけを書き換えてください。
+
+## リリース（GitHub Actions）
+
+`.github/workflows/release.yml` が `main` への push（PR のマージ）ごとに次を行います。
+
+1. テストを実行（PR ではここまで）
+2. 既存タグ `vMAJOR.MINOR.*` の最大値 + 1 をパッチバージョンにする（該当タグがなければ `0`）
+   例: `v0.1.0`, `v0.1.1` があれば次は `v0.1.2`。`MINOR` を上げると `v0.2.0` から始まります
+3. Windows 上で `wtm.exe` をビルド（exe にもこのバージョンが入ります）
+4. タグ `vX.Y.Z` を付けて GitHub Release を作成し、`wtm.exe` を登録
+
+Actions 画面の「Run workflow」から手動で実行することもできます。
+次のバージョンは手元で `python packaging/next_version.py` を実行すると確認できます（`git fetch --tags` 済みであること）。
 
 ## 開発
 
