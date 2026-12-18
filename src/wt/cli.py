@@ -676,7 +676,7 @@ def state_cmd(
 @app.command()
 @handle_errors
 def resume(
-    issue: Annotated[int, typer.Argument(help="Issue 番号")],
+    issue: Annotated[int | None, typer.Argument(help="Issue 番号（省略時: カレントディレクトリの worktree）")] = None,
     agent: Annotated[str | None, typer.Option("--agent", "-a", help="AI エージェント（既定: 前回の担当）")] = None,
     session: Annotated[str | None, typer.Option("--session", help="再開するセッション ID（既定: 最後に使ったセッション）")] = None,
     new_session: Annotated[bool, typer.Option("--new-session", help="セッションを再開せず新規に起動する")] = False,
@@ -686,6 +686,8 @@ def resume(
 ) -> None:
     """作業を再開する。セッションを再開できなければ Issue と Checkpoint を渡して新規に起動する。"""
     a = _app()
+    if issue is None:
+        issue = service.issue_from_cwd(a, Path.cwd())
     plan = service.plan_resume(a, issue, agent=agent, session=session, new_session=new_session, offline=offline)
     iss = plan.status["issue"]
     cp = plan.status["last_checkpoint"]

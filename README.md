@@ -165,6 +165,7 @@ wtm resume 101 --agent codex        # 別のエージェントで起動
 wtm resume 101 --session <id>       # セッションを指定して再開
 wtm resume 101 --new-session        # 再開せず、引き継ぎ情報を渡して新規に起動
 wtm resume 101 --dry-run            # 計画の表示のみ
+wtm resume                          # worktree の中で実行すると Issue 番号を省略できる
 wtm handoff 101 --stdout            # 引き継ぎ情報の生成と表示のみ
 ```
 
