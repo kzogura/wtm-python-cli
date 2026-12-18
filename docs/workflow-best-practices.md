@@ -82,6 +82,7 @@ wtm start --new --title "タイトル"     # Issue を作成してから開始
 | 状況を思い出す | `wtm status 101` | 最終確認日も更新される |
 | 続きから始める | `wtm resume 101` | 前回のセッションを再開する。worktree の中なら `wtm resume` だけでよい |
 | 会話が長くなった | `wtm resume 101 --new-session` | Issue と Checkpoint を渡して新しく始める |
+| 消費量を確認する | `wtm credits 101` | セッションごとのトークン数と推定金額。`--session <ID>` でモデル別の内訳 |
 | 外部要因で止まった | `wtm state 101 BLOCKED --reason "理由"` | 理由は AI への引き継ぎにも入る |
 | 続けるか迷った | `wtm review 101` | 継続・分割・終了の判断材料を出す |
 
