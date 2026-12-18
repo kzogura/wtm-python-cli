@@ -382,7 +382,13 @@ def test_recently_updated_session_is_refused(env):
     _, path = merged_worktree(env)
     claude_session(path, age=0)
     plan = cleanup.plan_cleanup(env.app, 1)
-    assert "分以内に更新" in block_messages(plan)
+    assert "1 分以内に更新" in block_messages(plan)
+
+
+def test_session_updated_over_a_minute_ago_is_allowed(env):
+    _, path = merged_worktree(env)
+    claude_session(path, age=90)
+    assert not cleanup.plan_cleanup(env.app, 1).blockers
 
 
 def test_gitea_failure_holds_removal(env):

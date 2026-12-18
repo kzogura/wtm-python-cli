@@ -29,7 +29,7 @@
 | 23 | `git worktree remove` は無視対象のファイル（`.env` など）を確認なしで削除する（git 2.50.1 で確認）。仕様の「未追跡ファイルがない」の検査では検出できない | `git ls-files --others --ignored --exclude-standard --directory` で検出し、確認を求める。`--yes` では `--delete-ignored` を別途必須にする。`TASK.md` と `.wtm/` はアーカイブに保存する。その他は秘密情報の複製を避けるため保存しない |
 | 24 | Windows ではプロセスの cwd が中にある worktree の削除が exit 255 で失敗するが、中身と Git の登録は消えて空のディレクトリだけが残る（実機で確認） | 失敗後に Git の登録とディレクトリを確認する。登録が消えて空なら削除できたものとして扱い、残りの処理を完了する。それ以外は状態を変えずエラーにする。自プロセスの cwd が中にある場合は事前に拒否する |
 | 25 | squash マージではブランチのコミットが基準ブランチに含まれない | Gitea の PR の `head.sha`（2026-11-05, Gitea 1.26.1 で確認）までを到達済みとして比較する。マージ後に追加したコミットは検出する |
-| 26 | wtm の外で起動した AI の検出 | Claude Code は `<設定ディレクトリ>/sessions/<pid>.json` の `pid` / `cwd`（2.1.318 で確認。非公開形式）と、セッションファイルの更新時刻（5 分以内）で判定する。PID の生存を確認できなければ動作中として扱う。Codex は検出できないので、使用記録がある worktree では確認を求める |
+| 26 | wtm の外で起動した AI の検出 | Claude Code は `<設定ディレクトリ>/sessions/<pid>.json` の `pid` / `cwd`（2.1.318 で確認。非公開形式）と、セッションファイルの更新時刻（1 分以内）で判定する。PID の生存を確認できなければ動作中として扱う。Codex は検出できないので、使用記録がある worktree では確認を求める |
 | 27 | `[cleanup]` の設定と「`--force` なし」の関係 | `require_clean_worktree = false` でも Git が拒否するため、削除される範囲は変わらない（wtm の事前検査を省略するだけ）。`require_session_backup = false` だけが保護を弱める |
 | 28 | 削除を中断できない順序の問題 | セッションのバックアップ → ロック取得 → 再検査 → アーカイブ → `git worktree remove` → ARCHIVED の順。削除後に中断しても、次の実行で「worktree なし」として記録だけ完了できる。スキーマは変更しない |
 | 29 | head ブランチを削除すると PR を見つけられない | Gitea は削除後の `head.ref` を `refs/pull/<n>/head` に変え、ブランチ名は `head.label` にだけ残す（2026-11-05, Gitea 1.26.1 で確認）。この場合は `label` で照合する。同じブランチ名を再利用しても、`wtm finish` は HEAD と `head.sha` が異なるマージ済み PR を既存 PR として扱わない |
