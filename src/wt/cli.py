@@ -8,13 +8,14 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from . import __version__, claude_store, lifecycle, review as review_mod, service, sessions
+from . import __version__, claude_store, credits as credits_mod, lifecycle, review as review_mod, service, sessions
 from . import cleanup as cleanup_mod
 from .agents import Capability
 from .db import parse_iso
@@ -704,11 +705,109 @@ def resume(
         return
     res = _run_agent(a, issue, plan.agent, plan.session_id, status=plan.status)
     if not res.resume_failed:
+        _print_session_credits(a, issue, res)
         return
     err_console.print(f"[yellow]セッション {escape(str(plan.session_id))} を再開できませんでした (exit {res.rc})。[/]")
     if not yes and not typer.confirm("Issue と Checkpoint を渡して新規セッションで起動しますか?", default=True):
         raise typer.Exit(1)
-    _run_agent(a, issue, plan.agent, status=plan.status)
+    _print_session_credits(a, issue, _run_agent(a, issue, plan.agent, status=plan.status))
+
+
+def _print_session_credits(a: service.App, issue: int, res: service.LaunchResult) -> None:
+    """終了したセッションの累計消費量を 1 行で表示する。集計できなくても resume の結果には影響させない。"""
+    if res.agent != "claude" or not res.session_id:
+        return
+    try:
+        entry = credits_mod.session_report(a, issue, res.session_id)
+    except Exception:  # noqa: BLE001 - 表示のための補助情報なので失敗は無視する
+        return
+    if entry is None or not entry["requests"]:
+        return
+    console.print(f"[dim]このセッションの累計: {_tokens(entry['total_tokens'])} トークン"
+                  f"（入力 {_tokens(entry['input_tokens'])} / 出力 {_tokens(entry['output_tokens'])}"
+                  f" / キャッシュ書込 {_tokens(entry['cache_write_tokens'])}"
+                  f" / キャッシュ読込 {_tokens(entry['cache_read_tokens'])}）、推定 {_usd(entry['cost_usd'])}。"
+                  f" 詳細: wtm credits {issue}[/]")
+
+
+# ---------------------------------------------------------------------------
+def _tokens(n: int) -> str:
+    return f"{n:,}"
+
+
+def _short(n: int) -> str:
+    """表に収めるための短い表記（1.23M / 45.6K）。正確な値は --json で得られる。"""
+    for unit, size in (("B", 1_000_000_000), ("M", 1_000_000), ("K", 1_000)):
+        if n >= size:
+            return f"{n / size:.3g}{unit}"
+    return str(n)
+
+
+def _usd(value: float | None, partial: bool = False) -> str:
+    if value is None:
+        return "-"
+    return f"${value:,.2f}" + ("+" if partial else "")
+
+
+@app.command("credits")
+@handle_errors
+def credits_cmd(
+    issue: Annotated[int | None, typer.Argument(help="Issue 番号（省略時: カレントディレクトリの worktree）")] = None,
+    session: Annotated[str | None, typer.Option("--session", "-s", help="1 セッションのモデル別内訳を表示（ID は先頭一致可）")] = None,
+    include_all: Annotated[bool, typer.Option("--all", help="wtm を通さず起動したセッションも含める")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="JSON で出力（schema_version: 1）")] = False,
+) -> None:
+    """wtm start / resume で起動した Claude セッションのクレジット（トークン）消費レポート。"""
+    a = _app()
+    if issue is None:
+        issue = service.issue_from_cwd(a, Path.cwd())
+    data = credits_mod.collect_report(a, issue, session_ref=session, include_external=include_all)
+    if as_json:
+        _print_json(data)
+        return
+    _warn(data["warnings"])
+    if not data["sessions"]:
+        console.print(f"Issue #{issue} に集計対象のセッションはありません。")
+        if data["excluded_external_sessions"]:
+            console.print(f"[dim]wtm を通さず起動したセッションが {data['excluded_external_sessions']} 件あります"
+                          f"（--all で含めます）。[/]")
+        return
+    if session is None:
+        table = Table(title=f"Issue #{issue} のクレジット消費", box=box.SIMPLE, pad_edge=False)
+        for col in ("セッション ID", "開始", "応答", "トークン", "推定 USD"):
+            # ID はコピーして使うので折り返さない
+            table.add_column(col, no_wrap=True, justify="left" if col in ("セッション ID", "開始") else "right")
+        for e in data["sessions"]:
+            sid = e["session_id"] + ("" if e["launched_by_wtm"] else " [dim](wtm 外)[/]")
+            table.add_row(sid, _local_date(e["first_at"])[:10], str(e["requests"]), _short(e["total_tokens"]),
+                          "[red]読込失敗[/]" if e["error"] else _usd(e["cost_usd"], bool(e["unknown_models"])))
+        t = data["total"]
+        table.add_section()
+        table.add_row("[bold]合計[/]", "", str(t["requests"]), _short(t["total_tokens"]), f"[bold]{_usd(t['cost_usd'])}[/]")
+        console.print(table)
+        models = data["models"]
+    else:
+        e = data["sessions"][0]
+        console.print(f"[bold]セッション[/] {escape(e['session_id'])}  {escape(e['title'] or '')}")
+        if e["first_at"]:
+            console.print(f"[bold]期間[/] {_local_date(e['first_at'])} 〜 {_local_date(e['last_at'])}"
+                          f"  [bold]参照元[/] {e['origin']}" + (f"  [bold]サブエージェント[/] {e['subagent_files']} 件"
+                                                              if e["subagent_files"] else ""))
+        models = e["models"]
+    if models:
+        table = Table(title="モデル別（書込・読込はキャッシュ）", box=box.SIMPLE, pad_edge=False)
+        for col in ("モデル", "応答", "入力", "出力", "書込", "読込", "推定 USD"):
+            table.add_column(col, no_wrap=col != "モデル", overflow="fold", justify="left" if col == "モデル" else "right")
+        for m in models:
+            table.add_row(escape(m["model"]), str(m["requests"]), _short(m["input_tokens"]), _short(m["output_tokens"]),
+                          _short(m["cache_write_tokens"]), _short(m["cache_read_tokens"]),
+                          _usd(m["cost_usd"]) if m["cost_usd"] is not None else "[yellow]単価不明[/]")
+        console.print(table)
+    notes = [f"金額は{data['price_source']}です（サブスクリプションの利用枠や実際の請求額とは異なります）。"]
+    if data["excluded_external_sessions"]:
+        notes.append(f"wtm を通さず起動したセッション {data['excluded_external_sessions']} 件は含めていません（--all で含めます）。")
+    for n in notes:
+        console.print(f"[dim]{escape(n)}[/]")
 
 
 # ---------------------------------------------------------------------------
