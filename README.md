@@ -362,6 +362,30 @@ worktree = "wt-{issue}-{slug}"   # パス区切り文字は不可
 認証情報は書かないでください（認証は gh / tea の設定を使います）。
 旧形式の `[gitea]` セクションもそのまま読み込めます（`provider = "gitea"` として扱います）。
 
+## 単一実行ファイルのビルド（PyInstaller）
+
+Python が入っていない環境でも使えるよう、PyInstaller で `wtm` を 1 つの実行ファイルにまとめられます。
+設定はリポジトリ直下の `wtm.spec` にあります。
+
+```bash
+# uv（build グループに PyInstaller が入っている）
+uv run --group build pyinstaller wtm.spec
+
+# または pip
+.venv/Scripts/python -m pip install -e . pyinstaller
+.venv/Scripts/pyinstaller wtm.spec
+```
+
+成果物は `dist/wtm.exe`（macOS/Linux は `dist/wtm`）です。ビルドした OS 向けの実行ファイルになるため、
+Windows 用は Windows 上でビルドしてください。Windows 版は exe の「プロパティ > 詳細」にもバージョンが表示されます。
+
+## バージョン
+
+バージョンは `src/wt/_version.py` の `MAJOR` / `MINOR` で指定します。パッチバージョンは `0` 固定です
+（例: `MAJOR = 1`, `MINOR = 2` → `1.2.0`）。
+`wtm --version`・パッケージのメタデータ（`pyproject.toml`）・PyInstaller の exe はすべてこのファイルを参照するため、
+リリース時はここだけを書き換えてください。
+
 ## 開発
 
 ```bash

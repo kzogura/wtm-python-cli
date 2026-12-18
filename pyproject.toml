@@ -1,6 +1,6 @@
 [project]
 name = "wt-cli"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Gitea Issue を中心に Git worktree と AI コーディングエージェントを管理する CLI"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,10 +16,17 @@ wtm = "wt.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
+# 単一実行ファイルのビルド用（wtm.spec を参照）
+build = ["pyinstaller>=6"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# バージョンは src/wt/_version.py の MAJOR / MINOR から決まる
+[tool.hatch.version]
+source = "code"
+path = "src/wt/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/wt"]
