@@ -211,3 +211,78 @@ def test_resume_prints_session_credits(cli_env):
     r = runner.invoke(cli.app, ["resume", "1", "--new-session", "--offline"])
     assert r.exit_code == 0, r.output
     assert "このセッションの累計" in r.output and "300" in r.output and "wtm credits 1" in r.output
+
+
+# --- スキル別（Issue #13） ------------------------------------------------------
+def command(name, args="", ts="2026-11-01T10:00:00.000Z"):
+    return user(f"<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n"
+                f"<command-args>{args}</command-args>", ts=ts)
+
+
+def skill_call(skill, args="", ts="2026-11-01T10:05:00.000Z", **usage):
+    row = reply(ts=ts, **usage)
+    row["message"]["content"] = [{"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex}", "name": "Skill",
+                                  "input": {"skill": skill, "args": args}}]
+    return row
+
+
+def test_model_family():
+    assert credits.model_family("claude-opus-5-5[1m]") == "opus"
+    assert credits.model_family("claude-3-5-haiku-20241022") == "haiku"
+    assert credits.model_family("claude-sonnet-4-5") == "sonnet"
+    assert credits.model_family("claude-fable-5-2") == "other"
+
+
+def test_skill_segments_split_by_command_skill_tool_and_prompt(env, tmp_path):
+    path = tmp_path / "s.jsonl"
+    rows = [
+        user("最初の指示", ts="2026-11-01T09:00:00.000Z"),
+        reply(ts="2026-11-01T09:00:10.000Z", input_tokens=1_000_000),            # スキルなし: opus $4
+        command("code-review", "high 12", ts="2026-11-01T10:00:00.000Z"),
+        user("スキルの本文", ts="2026-11-01T10:00:00.000Z", isMeta=True),
+        reply(mid="m1", ts="2026-11-01T10:00:10.000Z", output_tokens=10),
+        reply(mid="m1", ts="2026-11-01T10:00:11.000Z", output_tokens=1_000_000),  # /code-review: opus $20
+        skill_call("simplify", ts="2026-11-01T10:05:00.000Z", input_tokens=1_000_000),  # 呼ぶ前の区間に数える
+        reply(model="claude-sonnet-5-5", ts="2026-11-01T10:06:00.000Z", input_tokens=1_000_000),  # simplify: $2
+        user("<local-command-stdout>ok</local-command-stdout>", ts="2026-11-01T10:07:00.000Z"),
+        user("[Request interrupted by user]", ts="2026-11-01T10:07:30.000Z"),
+        user("次の指示", ts="2026-11-01T11:00:00.000Z"),
+        reply(model="claude-haiku-5-5", ts="2026-11-01T11:00:10.000Z", output_tokens=2_000_000),  # $1
+        command("clear", ts="2026-11-01T11:30:00.000Z"),                         # 消費なしは表示しない
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    sub = tmp_path / "s" / "subagents"
+    sub.mkdir(parents=True)
+    (sub / "agent-a.jsonl").write_text(json.dumps(reply(model="claude-haiku-5-5", ts="2026-11-01T10:02:00.000Z",
+                                                        input_tokens=10_000_000)) + "\n", encoding="utf-8")
+    segments = credits.read_skill_segments(path, "sid")
+    assert [(s.skill, s.args, s.invoked_by) for s in segments] == [
+        (None, "", None), ("/code-review", "high 12", "user"), ("/simplify", "", "model"), (None, "", None)]
+    review = segments[1]
+    assert review.requests == 3 and review.subagents == 1
+    assert credits._cost_of(review.main) == pytest.approx(24) and credits._cost_of(review.sub) == pytest.approx(1)
+    row = credits._skill_row(review)
+    assert row["cost_usd"]["opus"] == pytest.approx(24) and row["cost_usd"]["haiku"] == pytest.approx(1)
+    assert row["cost_usd"]["total"] == pytest.approx(25)
+
+
+def test_skill_report_and_cli(cli_env):
+    env = cli_env
+    path = start(env, 1).plan.path
+    sid, _ = write_session(path, records=[
+        user("指示", ts="2026-11-01T01:00:00.000Z"), reply(ts="2026-11-01T01:00:01.000Z", input_tokens=250_000),
+        command("implement", "#13", ts="2026-11-01T02:00:00.000Z"),
+        reply(ts="2026-11-01T02:00:01.000Z", input_tokens=750_000)])
+    record_launch(env, 1, sid)
+
+    data = credits.collect_skill_report(env.app, 1)
+    assert [r["skill"] for r in data["skills"]] == [None, "/implement"]
+    assert [r["ratio"] for r in data["skills"]] == [pytest.approx(0.25), pytest.approx(0.75)]
+    assert data["total"]["cost_usd"]["total"] == pytest.approx(4)
+
+    r = runner.invoke(cli.app, ["credits", "1", "--by-skill"], env={"COLUMNS": "200"})
+    assert r.exit_code == 0, r.output
+    assert "/implement" in r.output and "#13" in r.output and "75.0%" in r.output
+    assert "2026-11-01 11:00" in r.output  # JST で表示する
+    out = json.loads(runner.invoke(cli.app, ["credits", "1", "--by-skill", "--json"]).output)
+    assert out["kind"] == "skills" and out["skills"][1]["index"] == 2

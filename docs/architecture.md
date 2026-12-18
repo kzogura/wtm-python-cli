@@ -128,7 +128,7 @@ meta(key PK, value)   -- schema_version
 | `wtm handoff N` | 3 | `[--offline] [--stdout]` | `.wtm/handoff.md` の生成 |
 | `wtm state N [STATE]` | 3 | `[--reason R] [--yes] [--dry-run] [--allow-dirty] [--skip-checkpoint] [--offline] [--json]` | 状態と履歴の表示、または WORKING / BLOCKED / DONE への変更 |
 | `wtm history N` | 4 | `[--agent A] [--json] [--backup]`、`--session ID [--format md\|json] [--tools] [--export F] [--from-backup]` | セッション一覧・閲覧・出力・バックアップ（`schema_version: 1`） |
-| `wtm credits [N]` | 4 | `[--session ID] [--all] [--json]` | Claude セッションのトークン消費と推定金額（モデル別、`schema_version: 1`）。`wtm resume` の終了時にも累計を表示 |
+| `wtm credits [N]` | 4 | `[--session ID] [--all] [--json] [--by-skill]` | Claude セッションのトークン消費と推定金額（モデル別、`schema_version: 1`）。`--by-skill` でスキルの起動ごとに集計（スラッシュコマンド・Skill ツール・スキルなしの指示で区切り、サブエージェントは開始時刻の区間に計上）。`wtm resume` の終了時にも累計を表示 |
 | `wtm cleanup [N]` | 5 | `[--dry-run] [--yes] [--delete-ignored] [--json]` | N なし: 候補の一覧のみ。N あり: 検査結果、確認後に削除して ARCHIVED へ（`--force` なし。`schema_version: 1`） |
 
 ### `wtm list --json` のスキーマ（v1）
