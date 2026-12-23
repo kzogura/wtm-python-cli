@@ -46,7 +46,7 @@ from .gitea import TeaClient
 from .github import GhClient
 from .gitops import Git, WorktreeInfo, find_worktree
 from .paths import is_within, normalize, path_key, same_path
-from .proc import pid_alive, which
+from .proc import pid_alive, process_started_at, which
 from .taskfile import ensure_excluded, write_task_file
 
 LIST_SCHEMA_VERSION = 1
@@ -943,12 +943,34 @@ def publish_checkpoint(app: App, checkpoint_id: int) -> str:
 # ---------------------------------------------------------------------------
 # Phase 2: finish
 # ---------------------------------------------------------------------------
+# agent_runs.started_at は引き継ぎ情報の作成前に記録するため、実際の起動はこれより少し遅れる
+PID_REUSE_MARGIN = timedelta(minutes=10)
+
+
+def agent_run_alive(run: sqlite3.Row) -> bool | None:
+    """記録したエージェントの生存確認。True=動作中の可能性あり, False=停止, None=判定不能。
+
+    PID が生きていても、記録より明らかに後に始まったプロセスなら PID の使い回しとみなして停止とする。
+    起動時刻を取得できなければ、使い回しとは判断しない。
+    """
+    if not run["pid"]:
+        return None
+    alive = pid_alive(run["pid"])
+    if alive is False:
+        return False
+    recorded = parse_iso(run["started_at"])
+    actual = process_started_at(run["pid"])
+    if recorded and actual and actual - recorded > PID_REUSE_MARGIN:
+        return False
+    return alive
+
+
 def possibly_running_agents(app: App, worktree_id: int) -> list[sqlite3.Row]:
     """動作中または状態不明のエージェント記録。停止を確認できたものは exited に更新する。"""
     result: list[sqlite3.Row] = []
     with app.db.transaction() as c:
         for r in app.db.running_agents(c, worktree_id):
-            if r["pid"] and pid_alive(r["pid"]) is False:
+            if agent_run_alive(r) is False:
                 c.execute("UPDATE agent_runs SET status='exited', ended_at=? WHERE id=?", (now_iso(), r["id"]))
             else:
                 result.append(r)
@@ -1187,8 +1209,7 @@ def launch_agent(app: App, issue_number: int, agent: str, session_id: str | None
         current_state = c.execute("SELECT state FROM worktrees WHERE id=?", (row["id"],)).fetchone()["state"]
         _reject_if_done(current_state, issue_number)  # 確認後に別プロセスが DONE にした場合
         for run_row in app.db.running_agents(c, row["id"]):
-            alive = pid_alive(run_row["pid"]) if run_row["pid"] else None
-            if alive is False:
+            if agent_run_alive(run_row) is False:
                 c.execute("UPDATE agent_runs SET status='exited', ended_at=? WHERE id=?", (now_iso(), run_row["id"]))
                 continue
             raise ConflictError(
@@ -1432,7 +1453,7 @@ def doctor(explicit_config: str | None, cwd: Path, git: Git | None = None, *, fi
         elif info.prunable:
             problems.append(f"Issue #{row['issue_number']}: worktree が prunable です: {info.prunable_reason}")
     for r in runs:
-        alive = pid_alive(r["pid"]) if r["pid"] else None
+        alive = agent_run_alive(r)
         started = parse_iso(r["started_at"]) or now
         if alive is False or (r["pid"] is None and now - started > STALE_PIDLESS_RUN_AFTER):
             if fix:

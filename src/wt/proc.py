@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .errors import CommandFailedError, CommandNotFoundError
@@ -80,6 +81,7 @@ def pid_alive(pid: int) -> bool | None:
     """プロセスの生存確認。True=生存, False=停止, None=判定不能。
 
     PID 再利用があり得るため、True は「動作中の可能性がある」と解釈すること。
+    記録したプロセスと同一かどうかは process_started_at() の起動時刻で判断する。
     """
     if pid <= 0:
         return False
@@ -100,3 +102,49 @@ def pid_alive(pid: int) -> bool | None:
     except OSError:
         return None
     return True
+
+
+def process_started_at(pid: int) -> datetime | None:
+    """プロセスの起動時刻（UTC）。プロセスが無い・権限が無いなどで取得できなければ None。"""
+    if pid <= 0:
+        return None
+    try:
+        return _started_at_windows(pid) if sys.platform == "win32" else _started_at_posix(pid)
+    except Exception:
+        return None
+
+
+def _started_at_posix(pid: int) -> datetime | None:
+    # lstart は Linux / macOS の両方で使える。表記をロケールとタイムゾーンに依存させない
+    r = run(["ps", "-o", "lstart=", "-p", str(pid)], timeout=15, env={"LC_ALL": "C", "TZ": "UTC0"})
+    if not r.ok or not r.stdout.strip():
+        return None
+    return datetime.strptime(r.stdout.strip(), "%a %b %d %H:%M:%S %Y").replace(tzinfo=UTC)
+
+
+def _started_at_windows(pid: int) -> datetime | None:
+    import ctypes
+    from ctypes import wintypes
+
+    process_query_limited_information = 0x1000
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        return None
+    try:
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                        ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+    finally:
+        kernel32.CloseHandle(handle)
+    # FILETIME は 1601-01-01 (UTC) からの 100 ナノ秒単位
+    ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+    return datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=ticks // 10)
