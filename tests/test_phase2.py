@@ -230,7 +230,7 @@ def test_finish_blocks_when_agent_running(env):
     wid = service.get_managed(env.app, 1)["id"]
     with env.app.db.transaction() as c:
         c.execute("INSERT INTO agent_runs(worktree_id, agent, pid, status, started_at) VALUES (?,?,?,?,?)",
-                  (wid, "claude", os.getpid(), "running", "2026-01-01T00:00:00+00:00"))
+                  (wid, "claude", os.getpid(), "running", service.now_iso()))
     plan = service.plan_finish(env.app, 1)
     assert any("動作中" in b for b in plan.blockers)
 

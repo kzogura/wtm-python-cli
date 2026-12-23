@@ -10,7 +10,7 @@
 | 4 | TASK.md を `.gitignore` を変えずに追跡対象外にする方法 | `<git-common-dir>/info/exclude` に `/TASK.md` を追記する（ローカル専用・非共有）。全 worktree 共通に効くが、追跡済みファイルには影響しない。追跡済み TASK.md がある場合は生成しない。`[task].exclude = false` で無効化可能 |
 | 5 | 同一 Issue の並列作成の排他 | SQLite の部分一意インデックス（`state <> 'ARCHIVED'` の行で `issue_number` 一意）＋ `BEGIN IMMEDIATE`。Git 操作前に「予約行（provision=creating）」を作る |
 | 6 | Git 操作途中失敗の整合性回復 | 失敗時に実際の状態（worktree list・ブランチ有無）を調べ、自分が作ったもの（worktree・新規ブランチ・TASK.md・予約行）だけを戻す。プロセス強制終了で残った予約は `wtm doctor --fix` で削除（10 分以上経過かつ Git 上に worktree が無い場合のみ） |
-| 7 | AI プロセス検出の OS 差異と PID 再利用 | Windows は `tasklist`、POSIX は `os.kill(pid, 0)`。生存しているように見える PID は「動作中の可能性あり」、判定不能は「状態不明」として扱い、どちらも処理を保留する |
+| 7 | AI プロセス検出の OS 差異と PID 再利用 | Windows は `tasklist`、POSIX は `os.kill(pid, 0)`。`agent_runs` の PID はプロセスの起動時刻（Windows は `GetProcessTimes`、POSIX は `ps -o lstart=`）も調べ、記録の `started_at` より 10 分を超えて後に始まっていれば PID の使い回しとみなして停止済みと扱う。起動時刻を取得できなければ使い回しとは判断しない。生存しているように見える PID は「動作中の可能性あり」、判定不能は「状態不明」として扱い、どちらも処理を保留する |
 | 8 | Claude Code セッションストレージは非公開仕様 | Phase 4 で互換性レイヤー（`ClaudeSessionStore`）として分離。Phase 1 では保存先（`$CLAUDE_CONFIG_DIR` or `~/.claude` の `projects/`）の参照可否のみ doctor で確認 |
 | 9 | Codex CLI が開発環境に無い | オプションを推測しない。Codex アダプタは「起動のみ」を Capability として宣言 |
 | 10 | Phase 1 の `start` は Issue 番号指定だが Issue 取得は Phase 2 | Phase 1 で `tea api` による取得を実装（正本は Gitea）。tea が使えない場合のために `--offline --title` を用意 |

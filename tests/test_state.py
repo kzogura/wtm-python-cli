@@ -135,7 +135,7 @@ def test_done_blocked_by_running_agent_without_override(env):
     force_state(env, "WORKING")
     with env.app.db.transaction() as c:
         c.execute("INSERT INTO agent_runs(worktree_id, agent, pid, status, started_at) VALUES (?,?,?,?,?)",
-                  (wid(env), "claude", os.getpid(), "running", "2026-01-01T00:00:00+00:00"))
+                  (wid(env), "claude", os.getpid(), "running", service.now_iso()))
     plan = lifecycle.plan_state_change(env.app, 1, "DONE", allow_dirty=True, skip_checkpoint=True)
     assert any("動作中" in b for b in plan.blockers)
     with pytest.raises(SafetyError):

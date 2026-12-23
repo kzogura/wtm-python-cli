@@ -325,7 +325,7 @@ def test_agent_duplicate_launch_detected(env):
 
     with env.app.db.transaction() as c:  # 自プロセスを「実行中のエージェント」として登録
         c.execute("INSERT INTO agent_runs(worktree_id, agent, pid, status, started_at) VALUES (?,?,?,?,?)",
-                  (wid, "claude", os.getpid(), "running", "2026-01-01T00:00:00+00:00"))
+                  (wid, "claude", os.getpid(), "running", service.now_iso()))
     env.app.config.agents.commands["codex"] = [sys.executable, "-c", "pass"]
     with pytest.raises(ConflictError, match="動作中"):
         service.launch_agent(env.app, 1, "codex")
